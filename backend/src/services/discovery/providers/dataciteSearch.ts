@@ -39,7 +39,17 @@ const DATACITE_KINDS: Readonly<Record<string, string>> = {
  * returned unrelated records first when checked on 8 Dec 2026.
  */
 export function dataciteQuery(text: string): string {
-  const words = text.replace(/[^\p{L}\p{N}\s-]/gu, ' ').trim().split(/\s+/).filter(Boolean).slice(0, 12).join(' ');
+  // AND, OR and NOT in capitals are operators to the service, and a list cut
+  // at twelve words could end on one, which the service refuses. They are
+  // dropped before the cut, and a leading hyphen (its "must not" sign) with them.
+  const words = text
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .trim()
+    .split(/\s+/)
+    .map((word) => word.replace(/^-+/, ''))
+    .filter((word) => word && !/^(AND|OR|NOT|TO)$/.test(word))
+    .slice(0, 12)
+    .join(' ');
   return words ? `titles.title:(${words}) OR descriptions.description:(${words})` : text;
 }
 

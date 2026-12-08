@@ -125,7 +125,12 @@ describe('DataCite', () => {
   });
 
   it('keeps characters that would change the meaning of the search out of it', () => {
-    expect(dataciteQuery('cost) OR *:* (')).toBe('titles.title:(cost OR) OR descriptions.description:(cost OR)');
+    expect(dataciteQuery('cost) OR *:* (')).toBe('titles.title:(cost) OR descriptions.description:(cost)');
+    // Codex review, PR #298: cut at twelve words, this request ended on a bare OR, which the service refuses.
+    const cut = dataciteQuery('cancer AND immunotherapy OR melanoma OR lymphoma OR leukemia OR sarcoma OR glioma NOT -benign');
+    expect(cut).toBe(
+      'titles.title:(cancer immunotherapy melanoma lymphoma leukemia sarcoma glioma benign) OR descriptions.description:(cancer immunotherapy melanoma lymphoma leukemia sarcoma glioma benign)'
+    );
   });
 
   it('refuses a 200 answer that is a web page', async () => {
