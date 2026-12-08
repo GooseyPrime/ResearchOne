@@ -28,10 +28,13 @@ export function urlsNamedInRequest(text: string, alreadyAttached: readonly strin
   const attached = new Set(alreadyAttached.map((url) => normalizeCrawlUrl(url.trim())));
   const found: string[] = [];
   const seen = new Set<string>();
-  const pattern = /\b(?:https?:\/\/|www\.)[^\s<>"'`)\]}]+/gi;
+  // Not preceded by a letter or digit, so "_https://…" is found and "xhttps://…" is not.
+  const pattern = /(?<![A-Za-z0-9])(?:https?:\/\/|www\.)[^\s<>"'`)\]}]+/gi;
   for (const match of text.matchAll(pattern)) {
-    // Sentence punctuation after an address is not part of it.
-    const raw = match[0].replace(/[.,;:!?]+$/, '');
+    // Sentence punctuation after an address is not part of it, and neither is
+    // Markdown emphasis around it: "**https://example.com**" kept its closing
+    // asterisks and was queued as the host "example.com**" (Codex review, PR #300).
+    const raw = match[0].replace(/[.,;:!?*_~]+$/, '');
     const candidate = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
     let parsed: URL;
     try {
@@ -39,8 +42,9 @@ export function urlsNamedInRequest(text: string, alreadyAttached: readonly strin
     } catch {
       continue;
     }
-    // A host with no dot is a word, not a website.
-    if (!parsed.hostname.includes('.')) continue;
+    // A host with no dot is a word, not a website; one with any other
+    // character than letters, digits, dots and hyphens is not a host at all.
+    if (!parsed.hostname.includes('.') || !/^[a-z0-9.-]+$/i.test(parsed.hostname)) continue;
     const key = normalizeCrawlUrl(parsed.toString());
     if (seen.has(key) || attached.has(key)) continue;
     seen.add(key);

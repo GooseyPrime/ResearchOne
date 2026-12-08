@@ -20,6 +20,15 @@ describe('addresses a person writes into their request', () => {
     expect(found).toEqual(['https://www.example.org', 'https://example.com/about']);
   });
 
+  it('reads an address written with Markdown emphasis, with or without a path', () => {
+    expect(urlsNamedInRequest('Research **https://example.com** and its products')).toEqual(['https://example.com']);
+    expect(urlsNamedInRequest('See _https://example.com/about_ and `https://example.org/a/b`.')).toEqual([
+      'https://example.com/about',
+      'https://example.org/a/b',
+    ]);
+    expect(urlsNamedInRequest('~~https://old.example.com~~')).toEqual(['https://old.example.com']);
+  });
+
   it('leaves out an address the person already attached', () => {
     expect(urlsNamedInRequest('Compare https://a.example.com with https://b.example.com', ['https://a.example.com/'])).toEqual([
       'https://b.example.com',
