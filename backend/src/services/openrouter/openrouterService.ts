@@ -325,6 +325,22 @@ const MAX_TOKENS_MAP: Record<ModelRole, number> = {
   quantitative_quality_auditor: 16384,
 };
 
+/** The most output tokens one request is ever given, when an empty answer is asked again with more room. */
+export const MAX_OUTPUT_TOKENS_CEILING = 32768;
+
+/**
+ * The output allowance for a call. A caller may ask for more than the role's
+ * allowance, never less: every default model reasons before it answers and the
+ * reasoning counts against this limit, so a call site that asked for 1,024 or
+ * 2,048 tokens got back no answer at all (run 69059aa7: the search planner
+ * returned nothing three times and each search round fell back to five generic
+ * searches). Only tokens actually generated are billed.
+ */
+export function resolveMaxTokens(options: Pick<ModelCallOptions, 'role' | 'maxTokens'>): number {
+  const floor = MAX_TOKENS_MAP[options.role];
+  return Math.max(options.maxTokens ?? floor, floor);
+}
+
 let hfClient: InferenceClient | null = null;
 function getHfClient(): InferenceClient | null {
   const token = config.hfToken?.trim();
@@ -496,7 +512,7 @@ async function callHfChat(model: string, options: ModelCallOptions): Promise<Mod
     model,
     messages,
     temperature: options.temperature ?? TEMPERATURE_MAP[options.role],
-    max_tokens: options.maxTokens ?? MAX_TOKENS_MAP[options.role],
+    max_tokens: resolveMaxTokens(options),
   };
   if (model === 'Qwen/Qwen2.5-32B-Instruct' && options.role === 'retriever') {
     delete payload.temperature;
@@ -580,7 +596,7 @@ async function callTogetherChat(model: string, options: ModelCallOptions): Promi
     model,
     messages: applySystemAugmentations(options),
     temperature: options.temperature ?? TEMPERATURE_MAP[options.role],
-    max_tokens: options.maxTokens ?? MAX_TOKENS_MAP[options.role],
+    max_tokens: resolveMaxTokens(options),
   };
   if (options.tools) body.tools = options.tools;
 
@@ -624,7 +640,7 @@ async function callNvidiaChat(model: string, options: ModelCallOptions): Promise
     model,
     messages: applySystemAugmentations(options),
     temperature: options.temperature ?? TEMPERATURE_MAP[options.role],
-    max_tokens: options.maxTokens ?? MAX_TOKENS_MAP[options.role],
+    max_tokens: resolveMaxTokens(options),
   };
   logger.debug('NVIDIA request payload prepared', { role: options.role, model, maxTokens: body.max_tokens });
   const response = await axios.post(nvidiaChatEndpoint(), body, {
@@ -716,7 +732,7 @@ async function callAnthropicChat(model: string, options: ModelCallOptions): Prom
   }
   const start = Date.now();
   const prepared = toAnthropicRequestMessages(applySystemAugmentations(options));
-  const maxTokens = options.maxTokens ?? MAX_TOKENS_MAP[options.role];
+  const maxTokens = resolveMaxTokens(options);
   // The Messages API accepts 0 to 1.
   const temperature = Math.min(1, Math.max(0, options.temperature ?? TEMPERATURE_MAP[options.role]));
   const headers = anthropicRequestHeaders();
@@ -833,7 +849,7 @@ async function callAnthropicChat(model: string, options: ModelCallOptions): Prom
 async function callOpenRouter(model: string, options: ModelCallOptions): Promise<ModelCallResult> {
   const start = Date.now();
   const messages: ChatMessage[] = applySystemAugmentations(options);
-  const maxTokens = options.maxTokens ?? MAX_TOKENS_MAP[options.role];
+  let maxTokens = resolveMaxTokens(options);
   const apiKey = options.byokApiKeyOverride ?? config.openrouter.apiKey;
   const headers = buildOpenRouterAppHeaders(apiKey);
 
@@ -873,6 +889,23 @@ async function callOpenRouter(model: string, options: ModelCallOptions): Promise
     totalCompletionTokens += response.data.usage?.completion_tokens ?? 0;
 
     if (choice.finish_reason !== 'length' || attempt === MAX_CONTINUATIONS) break;
+
+    if (!chunkContent.trim()) {
+      // The whole allowance went on reasoning and no answer was written.
+      // There is nothing to continue from, so "continue where you left off"
+      // only repeats the same empty result. Ask the same question again with
+      // twice the room instead.
+      const widened = Math.min(maxTokens * 2, MAX_OUTPUT_TOKENS_CEILING);
+      logger.warn(`[${options.role}] finish_reason=length with no answer on ${model} (attempt ${attempt + 1}/${MAX_CONTINUATIONS + 1}); asking again with more room`, {
+        role: options.role,
+        model,
+        attempt: attempt + 1,
+        maxTokens,
+        widenedMaxTokens: widened,
+      });
+      maxTokens = widened;
+      continue;
+    }
 
     logger.warn(`[${options.role}] finish_reason=length on ${model} (attempt ${attempt + 1}/${MAX_CONTINUATIONS + 1}); continuing`, {
       role: options.role,

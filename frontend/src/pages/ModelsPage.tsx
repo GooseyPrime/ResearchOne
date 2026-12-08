@@ -28,8 +28,26 @@ const REASONING_ROLES: { key: string; label: string }[] = [
   { key: 'change_planner', label: 'Change planner' },
   { key: 'section_rewriter', label: 'Section rewriter' },
   { key: 'citation_integrity_checker', label: 'Citation integrity' },
+  { key: 'citation_formatter', label: 'Citation formatter' },
   { key: 'final_revision_verifier', label: 'Final revision verifier' },
+  { key: 'contract_auditor', label: plainLabel('contract_auditor') },
+  { key: 'market_scout', label: 'Market scout' },
+  { key: 'competitor_mapper', label: 'Competitor mapper' },
+  { key: 'demand_signal_analyst', label: 'Demand signal analyst' },
+  { key: 'feasibility_architect', label: 'Feasibility architect' },
+  { key: 'story_verifier', label: 'Story verifier' },
+  { key: 'timeline_reconstructor', label: 'Timeline reconstructor' },
+  { key: 'data_analysis_specialist', label: 'Data analysis specialist' },
+  { key: 'quantitative_quality_auditor', label: 'Numbers quality check' },
 ];
+
+/** `GENERAL_EPISTEMIC_RESEARCH` → "general epistemic research". */
+function plainUsedFor(usedFor: string): string {
+  return usedFor
+    .split(', ')
+    .map((part) => part.replace(/_/g, ' ').toLowerCase())
+    .join(', ');
+}
 
 export default function ModelsPage() {
   const [data, setData] = useState<AdminModelsResponse | null>(null);
@@ -118,7 +136,8 @@ export default function ModelsPage() {
           Model routing
         </h1>
         <p className="text-slate-400 text-sm mt-1">
-          Overrides are stored on the server (not in .env). Empty fields use environment defaults. Requires an
+          Overrides are stored on the server (not in .env). An empty field uses the model shown in the last
+          column, which is the one research runs call for that role today. Requires an
           admin account (see ADMIN_USER_IDS on the backend). Each role uses only the model set here: there is no
           backup model. If that model&apos;s provider refuses, the same model is asked on another provider that
           serves it.
@@ -148,13 +167,17 @@ export default function ModelsPage() {
                 <tr className="border-b border-indigo-900/30 text-left text-slate-500">
                   <th className="p-2">Role</th>
                   <th className="p-2">Model override</th>
-                  <th className="p-2 text-xs">Env default</th>
+                  <th className="p-2 text-xs">Model used when no override is set</th>
                 </tr>
               </thead>
               <tbody>
                 {REASONING_ROLES.map(({ key, label }) => {
                   const dk = roleToDefaultKey[key] ?? key;
-                  const defPrimary = defaults?.[dk];
+                  const roleInfo = data.roles?.find((r) => r.role === key);
+                  // The server names some of these by the role key and some in
+                  // camelCase; reading only one form left eleven rows blank.
+                  const defPrimary = roleInfo?.researchModel ?? defaults?.[key] ?? defaults?.[dk];
+                  const others = roleInfo?.otherModels ?? [];
                   return (
                   <tr key={key} className="border-b border-indigo-900/10">
                     <td className="p-2 text-slate-300 whitespace-nowrap">{label}</td>
@@ -166,8 +189,13 @@ export default function ModelsPage() {
                         onChange={e => setRole(key, e.target.value)}
                       />
                     </td>
-                    <td className="p-2 text-xs text-slate-600 max-w-[200px] truncate" title={String(defPrimary ?? '')}>
-                      {String(defPrimary ?? '')}
+                    <td className="p-2 text-xs text-slate-400 max-w-[320px]" title={String(defPrimary ?? '')}>
+                      <span className="break-all">{String(defPrimary ?? '')}</span>
+                      {others.map((o) => (
+                        <span key={o.model} className="block text-slate-600 break-all">
+                          {o.model} ({plainUsedFor(o.usedFor)})
+                        </span>
+                      ))}
                     </td>
                   </tr>
                   );
