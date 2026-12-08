@@ -20,6 +20,7 @@ import { config } from '../../config';
 import { handleMulterUpload } from '../../middleware/multerUploadErrors';
 import { requireAuth } from '../../middleware/clerkAuth';
 import { ingestSupplementalForRun } from '../../services/research/researchSupplementalIngest';
+import { urlsNamedInRequest } from '../../services/research/requestUrls';
 import {
   parseSupplementalUrlCrawlFromBody,
   supplementalUrlCrawlErrorMessage,
@@ -440,6 +441,9 @@ async function handleStartResearchRun(
           files: fileItems,
           userId: userId ?? undefined,
           urlCrawl: supplementalUrlCrawl,
+          // A website written into the request is read as the person's own
+          // source, with the product sites it links to (requestUrls.ts).
+          requestNamedUrls: urlsNamedInRequest(`${researchQuery}\n${supplemental ?? ''}`, supplementalUrls),
         });
       } catch (ingestErr) {
         // Do not leave a queued run behind that will never be picked up.
@@ -469,6 +473,10 @@ async function handleStartResearchRun(
         const jid = ingestSummary.jobIds[jobIdx];
         if (jid) attachments.push({ kind: 'file', filename: f.originalname, mimetype: f.mimetype, ingestion_job_id: jid });
         jobIdx += 1;
+      }
+
+      for (const named of ingestSummary.requestNamedQueued ?? []) {
+        attachments.push({ kind: 'url', url: named.url, ingestion_job_id: named.ingestionJobId });
       }
 
       if (attachments.length > 0) {
