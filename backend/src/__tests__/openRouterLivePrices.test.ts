@@ -90,6 +90,20 @@ describe('pricing a call', () => {
   });
 });
 
+describe('a model neither source knows', () => {
+  it('is reported once, not on every call and not never', async () => {
+    const { logger } = await import('../utils/logger');
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+    openRouterPriceSource.fetch = async () => priceListFrom(LIST);
+    await getCallPricing({ model: 'vendor/unlisted', provider: 'openrouter' });
+    await getCallPricing({ model: 'vendor/unlisted', provider: 'openrouter' });
+    const said = (warn.mock.calls as unknown as unknown[][]).filter((call) => call[0] === 'cost-sidecar: no price configured for model');
+    expect(said).toHaveLength(1);
+    expect(said[0][1]).toEqual({ model: 'vendor/unlisted' });
+    warn.mockRestore();
+  });
+});
+
 describe('fetching the list', () => {
   it('fetches once for many lookups, and again only after an hour', async () => {
     const source = vi.fn(async () => priceListFrom(LIST));

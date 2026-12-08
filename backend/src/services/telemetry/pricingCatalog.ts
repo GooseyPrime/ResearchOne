@@ -36,6 +36,13 @@ const TTL_MS = 60_000;
 const cache = new Map<string, CacheEntry>();
 const unknownModelsLogged = new Set<string>();
 
+/** Says once per process, per model, that a model's calls are being recorded with no price. */
+function warnUnknownModelOnce(model: string): void {
+  if (unknownModelsLogged.has(model)) return;
+  unknownModelsLogged.add(model);
+  logger.warn('cost-sidecar: no price configured for model', { model });
+}
+
 /**
  * Look up the current price for a model. Best-effort and non-throwing.
  *
@@ -66,10 +73,7 @@ export async function getModelPrice(model: string): Promise<ModelPrice> {
     );
 
     if (rows.length === 0) {
-      if (!unknownModelsLogged.has(model)) {
-        unknownModelsLogged.add(model);
-        logger.warn('cost-sidecar: no price configured for model', { model });
-      }
+      warnUnknownModelOnce(model);
       cache.set(model, { price: ZERO_PRICE, loadedAt: Date.now() });
       return ZERO_PRICE;
     }
@@ -189,6 +193,11 @@ export async function getCallPricing(args: {
     if (row) return { price: row, known: true };
     const live = await openRouterLivePrice(args.model);
     if (live) return { price: live, known: true };
+    // Neither source knows the model. Said here, because the table lookup
+    // above has already cached the miss and `getModelPrice` would return it
+    // without reaching its own warning (Codex review, PR #299).
+    warnUnknownModelOnce(args.model);
+    return { price: ZERO_PRICE, known: false };
   }
   const price = await getModelPrice(args.model);
   return { price, known: price !== ZERO_PRICE };
