@@ -202,7 +202,11 @@ export async function ingestSupplementalForRun(args: {
           [id, url, meta, userId ?? null]
         );
       } catch (insertErr) {
-        if ((insertErr as { code?: string })?.code !== '42703') throw insertErr;
+        // The owner column is missing (a deploy part-way through). A signed-in
+        // person's address is not queued without its owner: the pages it reads
+        // would be stored as nobody's. It is left out of this run instead
+        // (AGENTS.md, PR #166 theme; Codex review, PR #300).
+        if ((insertErr as { code?: string })?.code !== '42703' || userId) throw insertErr;
         await query(
           `INSERT INTO ingestion_jobs (id, url, source_type, status, metadata)
            VALUES ($1, $2, 'web_url', 'queued', $3)`,

@@ -469,10 +469,19 @@ async function handleStartResearchRun(
         if (jid) attachments.push({ kind: 'url', url: u, ingestion_job_id: jid });
         jobIdx += 1;
       }
-      for (const f of fileItems) {
-        const jid = ingestSummary.jobIds[jobIdx];
-        if (jid) attachments.push({ kind: 'file', filename: f.originalname, mimetype: f.mimetype, ingestion_job_id: jid });
-        jobIdx += 1;
+      // A file is recorded from its own outcome, not from its place in the job
+      // list: a file that was skipped or failed has no job, and counting it
+      // gave it the next job's id, which could be a website's (Codex review,
+      // PR #300).
+      for (const outcome of ingestSummary.fileOutcomes ?? []) {
+        if (outcome.status !== 'queued') continue;
+        const file = fileItems.find((f) => f.originalname === outcome.filename);
+        attachments.push({
+          kind: 'file',
+          filename: outcome.filename,
+          mimetype: file?.mimetype ?? 'application/octet-stream',
+          ingestion_job_id: outcome.ingestionJobId,
+        });
       }
 
       for (const named of ingestSummary.requestNamedQueued ?? []) {

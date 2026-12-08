@@ -76,6 +76,21 @@ describe('addresses named in the request', () => {
     expect(queryMock.mock.calls.some((call) => String(call[0]).includes("status='failed'"))).toBe(true);
   });
 
+  it('does not queue a signed-in person\'s address without its owner when the owner column is missing', async () => {
+    queryMock.mockRejectedValueOnce(Object.assign(new Error('column "user_id" does not exist'), { code: '42703' }));
+    const summary = await ingestSupplementalForRun({
+      runId: 'run-4',
+      urls: [],
+      files: [],
+      userId: 'user-1',
+      requestNamedUrls: ['https://www.intellmeai.com'],
+    });
+    expect(addMock).not.toHaveBeenCalled();
+    expect(summary.requestNamedQueued).toEqual([]);
+    // No second, ownerless insert was made.
+    expect(queryMock.mock.calls.filter((call) => String(call[0]).includes('INSERT INTO ingestion_jobs'))).toHaveLength(1);
+  });
+
   it('queues nothing extra when the request names no address', async () => {
     const summary = await ingestSupplementalForRun({ runId: 'run-3', urls: [], files: [] });
     expect(addMock).not.toHaveBeenCalled();
