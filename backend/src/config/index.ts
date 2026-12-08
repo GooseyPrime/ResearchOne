@@ -317,6 +317,10 @@ const config = {
     maxFileSizeMb: parseInt(process.env.MAX_FILE_SIZE_MB || '50', 10),
     siteCrawlMaxLayers: parseInt(process.env.SITE_CRAWL_MAX_LAYERS || '5', 10),
     siteCrawlMaxPages: parseInt(process.env.SITE_CRAWL_MAX_PAGES || '50', 10),
+    /** When a crawl also follows links to other sites: the most such sites read. */
+    siteCrawlLinkedSitesMax: parseInt(process.env.SITE_CRAWL_LINKED_SITES_MAX || '12', 10),
+    /** And the most pages read on each of them, the linked page included. */
+    siteCrawlLinkedSitePages: parseInt(process.env.SITE_CRAWL_LINKED_SITE_PAGES || '5', 10),
   },
 
   discovery: {

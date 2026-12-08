@@ -42,6 +42,8 @@ export interface IngestionJobData {
   authorityTier?: number;
   /** When true, crawl same-origin links up to `crawlLayers` depth (manual URL ingest only). */
   siteCrawl?: boolean;
+  /** With a site crawl: also read the other sites the seed site's pages link to. */
+  followLinkedSites?: boolean;
   /** Layer count: 1 = seed page only; 2 = seed + pages it links to; etc. */
   crawlLayers?: number;
 }
@@ -556,6 +558,14 @@ async function runSiteCrawlIngestion(
     crawlLayers,
     maxPages: config.ingestion.siteCrawlMaxPages,
     fetchHtml: fetchUrlRawHtml,
+    ...(data.followLinkedSites
+      ? {
+          linkedSites: {
+            maxSites: config.ingestion.siteCrawlLinkedSitesMax,
+            pagesPerSite: config.ingestion.siteCrawlLinkedSitePages,
+          },
+        }
+      : {}),
   });
 
   if (pageUrls.length === 0) {

@@ -155,6 +155,32 @@ describe('start route: attachments are ingested after the run exists', () => {
     ]);
   });
 
+  it('passes an address written in the request to ingestion and records it, never as a failed file', async () => {
+    mocks.ingestMock.mockImplementation(async () => {
+      mocks.calls.push('ingest');
+      return {
+        urlsQueued: 1,
+        filesQueued: 0,
+        filesAttempted: 1,
+        // The only job is the website's. The file failed and has none.
+        jobIds: ['job-named-1'],
+        fileOutcomes: [{ filename: 'notes.pdf', status: 'failed', reason: 'Could not queue file for ingestion' }],
+        requestNamedQueued: [{ url: 'https://www.intellmeai.com', ingestionJobId: 'job-named-1' }],
+      };
+    });
+    const res = await request(testApp)
+      .post('/api/research')
+      .field('query', 'Which investors suit https://www.intellmeai.com and all its products?')
+      .attach('files', Buffer.from('%PDF-1.4 test'), { filename: 'notes.pdf', contentType: 'application/pdf' });
+
+    expect(res.status).toBe(202);
+    expect(mocks.ingestMock.mock.calls[0][0].requestNamedUrls).toEqual(['https://www.intellmeai.com']);
+    const update = mocks.queryMock.mock.calls.find((call) => String(call[0]).includes('SET supplemental_attachments'));
+    expect(JSON.parse(String(update?.[1]?.[0]))).toEqual([
+      { kind: 'url', url: 'https://www.intellmeai.com', ingestion_job_id: 'job-named-1' },
+    ]);
+  });
+
   it('does not write an attachment list when nothing was attached', async () => {
     mocks.ingestMock.mockImplementation(async () => {
       mocks.calls.push('ingest');
