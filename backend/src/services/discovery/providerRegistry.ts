@@ -23,6 +23,10 @@ import { ArxivSearchProvider } from './providers/arxivSearch';
 import { PubmedCentralSearchProvider } from './providers/pubmedCentralSearch';
 import { UsptoSearchProvider } from './providers/usptoSearch';
 import { ClinicalTrialsSearchProvider } from './providers/clinicalTrialsSearch';
+import { CoreSearchProvider } from './providers/coreSearch';
+import { DataciteSearchProvider } from './providers/dataciteSearch';
+import { NihReporterSearchProvider } from './providers/nihReporterSearch';
+import { NsfAwardsSearchProvider } from './providers/nsfAwardsSearch';
 
 /** The kinds of request routing recognises. See `routesFor` in `providerRouting.ts`. */
 export type DiscoveryRoute = 'scientific' | 'patent' | 'market' | 'code' | 'default';
@@ -157,6 +161,42 @@ export const PROVIDER_REGISTRY = {
     needs: ['USPTO_API_KEY'],
     isConfigured: () => Boolean(config.discovery.usptoApiKey),
     build: () => new UsptoSearchProvider(),
+  },
+  core: {
+    title: 'CORE',
+    covers: 'open-access research papers, theses and reports from university and subject repositories, with a link to the full text of each',
+    routes: { scientific: 15, default: 25 },
+    // A free key from https://core.ac.uk/services/api. Without one the service
+    // refuses after two or three requests, which is fewer than one run sends.
+    needs: ['CORE_API_KEY'],
+    isConfigured: () => Boolean(config.discovery.coreApiKey),
+    build: () => new CoreSearchProvider(),
+  },
+  datacite: {
+    title: 'DataCite',
+    covers: 'published research datasets, software and preprints that carry a DOI, with who released them and when',
+    routes: { scientific: 60 },
+    scholarlyOnly: true,
+    needs: [],
+    isConfigured: always,
+    build: () => new DataciteSearchProvider(),
+  },
+  nih_reporter: {
+    title: 'NIH RePORTER',
+    covers: 'research projects funded by the United States National Institutes of Health: who was funded, for what, and by which institute',
+    routes: { scientific: 70 },
+    scholarlyOnly: true,
+    needs: [],
+    isConfigured: always,
+    build: () => new NihReporterSearchProvider(),
+  },
+  nsf_awards: {
+    title: 'NSF awards',
+    covers: 'grants made by the United States National Science Foundation, including small-business innovation awards: recipient, amount and project summary',
+    routes: { scientific: 80, market: 20 },
+    needs: [],
+    isConfigured: always,
+    build: () => new NsfAwardsSearchProvider(),
   },
 } as const satisfies Record<string, ProviderEntry>;
 

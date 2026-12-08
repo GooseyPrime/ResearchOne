@@ -10,11 +10,11 @@ With `PROVIDER_ROUTING_ENABLED` on, discovery decides what the request is about 
 
 | Route | Chosen when | Services, in order |
 | --- | --- | --- |
-| scientific | Literature reviews, or medical and scientific words in the request | OpenAlex, Crossref, PubMed Central, ClinicalTrials.gov, arXiv, then the web services |
+| scientific | Literature reviews, or medical and scientific words in the request | OpenAlex, CORE, Crossref, PubMed Central, ClinicalTrials.gov, arXiv, DataCite, NIH RePORTER, NSF awards, then the web services |
 | patent | The patent-gap objective, or patent words in the request | USPTO Open Data Portal (when `USPTO_API_KEY` is set), OpenAlex, then the web services |
-| market | Opportunity reports, or business and market words in the request | Parallel, then the web services |
+| market | Opportunity reports, or business and market words in the request | Parallel, NSF awards, then the web services |
 | code | Software and repository words in the request | The web services, plus one search limited to GitHub |
-| default | None of the above | The web services, OpenAlex, Crossref, plus one search for official and primary records |
+| default | None of the above | The web services, OpenAlex, CORE, Crossref, plus one search for official and primary records |
 
 A request can match more than one route, and each route it matches adds its services. A challenge run (the three challenge report types, or the PolicyOne method) also adds every service marked for challenge runs (Brave today), plus one search for reports that don't fit the usual account. That search comes first among the extra searches, so a tight budget never drops it while another extra search runs.
 
@@ -24,13 +24,15 @@ A service whose key or address is not set sits out of the run. It is listed unde
 
 A service that fails during a search does not stop the run. Each failure is recorded as a `provider_error` row. The row keeps the kind of error and the HTTP status, never the error message, because a message can contain a request address with a key in it.
 
+A service that answers 402 (payment required) is left out of searches for six hours, and one that answers 429 (too many requests) for five minutes. The run writes a `provider_paused` row to `discovery_events` when a pause starts. When the time is up the next search asks the service again, so it comes back by itself once its account has credit. The pause is kept in the server's memory, so a restart asks the service once more.
+
 From the third search round on, a planning model reads what has been found so far and writes the queries for what is still missing. It is told what each searched service covers, using the `covers` line from the registry, so a clear `covers` line produces better queries.
 
 With `PROVIDER_ROUTING_ENABLED` off, discovery uses the web services plus the specialist mapping in `discoveryOrchestrator.ts`, as it did before slice 7, with one exception described next.
 
 ### Scholarly-only services
 
-arXiv, PubMed Central, ClinicalTrials.gov and the USPTO Open Data Portal hold only research papers, clinical studies and patents. Each is marked `scholarlyOnly` in the registry. A scholarly-only service is searched only when the request is on a route that lists it, whether `PROVIDER_ROUTING_ENABLED` is on or off. A question about an election, a company or a law never reaches them, whichever specialists its plan schedules. When the specialist mapping would have added one and the request's routes do not list it, the run writes a `providers_held_back` row to `discovery_events`.
+arXiv, PubMed Central, ClinicalTrials.gov, DataCite, NIH RePORTER and the USPTO Open Data Portal hold only research papers, clinical studies, research data, health research grants and patents. Each is marked `scholarlyOnly` in the registry. A scholarly-only service is searched only when the request is on a route that lists it, whether `PROVIDER_ROUTING_ENABLED` is on or off. A question about an election, a company or a law never reaches them, whichever specialists its plan schedules. When the specialist mapping would have added one and the request's routes do not list it, the run writes a `providers_held_back` row to `discovery_events`.
 
 Mark a new service `scholarlyOnly` when everything it returns is a scholarly or patent record. OpenAlex and Crossref are not marked: they cover every field and the default route uses them.
 
@@ -111,6 +113,37 @@ The check is on unless `DISCOVERY_RELEVANCE_GATE_ENABLED` is set to `false`. Tha
 - **Used for:** the patent route, first, when configured.
 - **Needs:** `USPTO_API_KEY`, a free key from a USPTO.gov account on the Open Data Portal (https://data.uspto.gov/apis/getting-started), sent as `X-API-KEY` to `GET https://api.uspto.gov/api/v1/patent/applications/search`. Without it patent requests use OpenAlex and the web services, and the provider reports itself not configured.
 - **Retired:** the PatentsView API (`api.patentsview.org`) moved to the Open Data Portal (https://data.uspto.gov/support/transition-guide/patentsview) and now redirects to a web page. It is not called.
+
+### CORE (`core`)
+
+- **Covers:** open-access research papers, theses and reports gathered from university and subject repositories. Each result links to the full text where CORE holds it, so a report can draw on the paper itself and not only its abstract.
+- **Used for:** the scientific route (second) and the default route.
+- **Needs:** `CORE_API_KEY` (free, https://core.ac.uk/services/api), sent as `Authorization: Bearer`. Without a key the service refused after two or three requests when checked on 8 Dec 2026, which is fewer than one run sends, so without the key CORE is not configured.
+- **Contract:** `GET https://api.core.ac.uk/v3/search/works/` with `q` and `limit`. The trailing slash is required. Results are in `results`, each with `downloadUrl`, `links`, `doi`, `authors` and `abstract`.
+- **Good at:** full text of papers that other catalogues only list.
+
+### DataCite (`datacite`)
+
+- **Covers:** research datasets, software and preprints that carry a DOI, with who released them and when.
+- **Used for:** the scientific route, after the paper catalogues.
+- **Needs:** nothing.
+- **Contract:** `GET https://api.datacite.org/dois` with `query` and `page[size]`. The adapter searches record titles and descriptions only, because a bare query also matches contributor affiliations and returned unrelated records first.
+- **Not for:** anything that is not research output. It is scholarly-only.
+
+### NIH RePORTER (`nih_reporter`)
+
+- **Covers:** research projects funded by the United States National Institutes of Health: who was funded, for what, and by which institute.
+- **Used for:** the scientific route.
+- **Needs:** nothing.
+- **Contract:** `POST https://api.reporter.nih.gov/v2/projects/search` with `criteria.advanced_text_search` (every word must appear in the title, terms or abstract), `limit` and `offset`. Results are in `results`.
+- **Not for:** questions outside health and life science. It is scholarly-only.
+
+### NSF awards (`nsf_awards`)
+
+- **Covers:** grants made by the United States National Science Foundation, including small-business innovation awards: recipient, amount and project summary.
+- **Used for:** the scientific route, and the market route (second), where an award shows who is being funded to build what.
+- **Needs:** nothing.
+- **Contract:** `GET https://api.nsf.gov/services/v1/awards.json` with `keyword` and `rpp` (at most 25). Awards are in `response.award`.
 
 ### Not search services
 

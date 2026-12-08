@@ -117,6 +117,10 @@ const PLACE_BY_PROVIDER: Readonly<Record<string, string>> = {
   scite: 'Scite',
   clinicaltrials: 'ClinicalTrials.gov',
   uspto: 'United States patent records',
+  core: 'CORE',
+  datacite: 'DataCite',
+  nih_reporter: 'National Institutes of Health grant records',
+  nsf_awards: 'National Science Foundation grant records',
 };
 
 function listInWords(items: string[]): string {

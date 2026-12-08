@@ -125,7 +125,7 @@ export const AUTHORITY_RULES: readonly AuthorityRule[] = [
     id: 'provider-catalogue-unknown-kind',
     tier: 3,
     what: 'a catalogued published work whose kind the catalogue did not record: published, not known to be peer reviewed',
-    providers: ['crossref', 'openalex', 'scite'],
+    providers: ['crossref', 'openalex', 'scite', 'core', 'datacite'],
     withoutKind: true,
     example: { provider: 'openalex', url: 'https://doi.org/10.1234/unknown' },
   },
