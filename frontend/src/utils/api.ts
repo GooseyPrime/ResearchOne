@@ -1111,8 +1111,18 @@ export interface ModelOverrideEntry {
   primary?: string;
 }
 
+/** One role on the admin model page: the model a research run uses for it. */
+export interface AdminModelRole {
+  role: string;
+  override: string | null;
+  researchModel: string;
+  otherModels: { model: string; usedFor: string }[];
+}
+
 export interface AdminModelsResponse {
   defaults: Record<string, unknown>;
+  /** Absent from a backend older than this page. */
+  roles?: AdminModelRole[];
   overrides: Record<string, ModelOverrideEntry>;
   embeddingOverride: string | null;
 }

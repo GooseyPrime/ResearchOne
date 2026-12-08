@@ -18,6 +18,7 @@ import {
   saveRuntimeModelOverrides,
   validateAndNormalizePayload,
 } from '../../services/runtimeModelStore';
+import { adminModelRoles } from '../../services/openrouter/adminModelRoles';
 import {
   getAdminOverviewMetrics,
   getVendorBalances,
@@ -159,6 +160,11 @@ router.get('/models', async (req, res) => {
       citation_integrity_checker: config.models.citationIntegrityChecker,
       final_revision_verifier: config.models.finalRevisionVerifier,
     },
+    // Every role, with the model a research run really uses for it. `defaults`
+    // above is the server's own setting, which research runs do not use when
+    // the research engine has its own choice for the role; listing only that
+    // made the page show models no run was calling, and left ten roles off it.
+    roles: adminModelRoles(cached.overrides),
     overrides: cached.overrides,
     embeddingOverride: cached.embedding ?? null,
   });

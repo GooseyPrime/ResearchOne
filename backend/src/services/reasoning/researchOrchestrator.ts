@@ -3409,7 +3409,10 @@ ${reportForGates(generatedReport.markdown)}`,
                 -- two types for one parameter (42P08), so every failed run fell
                 -- to the fallback below and lost its 'aborted' status and
                 -- resume decision.
-                resume_job_payload=CASE WHEN $5::job_status = 'aborted'::job_status THEN NULL ELSE $6 END
+                -- The payload parameter is cast too: inside CASE an uncast
+                -- parameter is read as text, and the jsonb column refused it
+                -- (42804), so every failed run fell to the fallback below.
+                resume_job_payload=CASE WHEN $5::job_status = 'aborted'::job_status THEN NULL ELSE $6::jsonb END
           WHERE id=$4`,
         [
           failureDetails.errorMessage,
