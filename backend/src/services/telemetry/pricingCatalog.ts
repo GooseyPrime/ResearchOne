@@ -15,6 +15,7 @@
  */
 import { adminQuery } from '../../db/pool';
 import { logger } from '../../utils/logger';
+import { openRouterLivePrice } from './openRouterLivePrices';
 
 export interface ModelPrice {
   readonly inputPricePer1mUsd: number;
@@ -139,8 +140,9 @@ async function findActivePrice(key: string): Promise<ModelPrice | null> {
 /**
  * The price of one model call, by the provider that answered it (RJ-021).
  *
- * OpenRouter and Hugging Face calls are priced as before, from the
- * `model_pricing` row for the model id.
+ * An OpenRouter call is priced from the `model_pricing` row for the model id,
+ * and when the table has no row for it, from OpenRouter's own published price,
+ * read live.
  *
  * Anthropic, NVIDIA and Together (RJ-024) calls are priced, in order, from:
  *   1. the `model_pricing` row keyed `<provider>:<model id>`, when an operator
@@ -178,6 +180,15 @@ export async function getCallPricing(args: {
   if (args.provider === 'huggingface_inference') {
     const row = await findActivePrice(`huggingface_inference:${args.model}`);
     if (row) return { price: row, known: true };
+  }
+  // A call OpenRouter answered, for a model the table has no row for, is
+  // priced from OpenRouter's own published list (openRouterLivePrices.ts).
+  // The table row still wins when there is one.
+  if (!args.provider || args.provider === 'openrouter') {
+    const row = await findActivePrice(args.model);
+    if (row) return { price: row, known: true };
+    const live = await openRouterLivePrice(args.model);
+    if (live) return { price: live, known: true };
   }
   const price = await getModelPrice(args.model);
   return { price, known: price !== ZERO_PRICE };
