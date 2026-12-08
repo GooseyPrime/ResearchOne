@@ -26,7 +26,7 @@ describe('routes', () => {
   it('sends a scientific or medical question to the scholarly indexes first, then the web', () => {
     const chosen = selectProviders(brief('Does metformin lower cancer risk in patients with diabetes?'), WEB);
     expect(chosen.routes).toEqual(['scientific']);
-    expect(chosen.providers).toEqual(['openalex', 'crossref', 'pmc', 'clinicaltrials', 'arxiv', 'tavily']);
+    expect(chosen.providers).toEqual(['openalex', 'core', 'crossref', 'pmc', 'clinicaltrials', 'arxiv', 'datacite', 'nih_reporter', 'nsf_awards', 'tavily']);
     expect(chosen.extraQueries).toEqual([]);
   });
 
@@ -35,8 +35,8 @@ describe('routes', () => {
     expect(routesFor({ researchQuery: 'battery separators', researchObjective: 'PATENT_GAP_ANALYSIS' })).toEqual(['patent']);
   });
 
-  it('keeps a market question on Parallel and the web, unless the request is itself technical', () => {
-    expect(selectProviders(brief('Which pet supplement niches have rising demand?', { intent: 'opportunity_discovery' }), WEB).providers).toEqual(['parallel', 'tavily']);
+  it('keeps a market question on Parallel, grant awards and the web, unless the request is itself technical', () => {
+    expect(selectProviders(brief('Which pet supplement niches have rising demand?', { intent: 'opportunity_discovery' }), WEB).providers).toEqual(['parallel', 'nsf_awards', 'tavily']);
     const technical = selectProviders(brief('Market demand for CRISPR diagnostic kits in clinical labs'), WEB);
     expect(technical.routes).toEqual(['scientific', 'market']);
     expect(technical.providers).toContain('arxiv');
@@ -48,10 +48,10 @@ describe('routes', () => {
     expect(chosen.extraQueries).toEqual([{ text: 'seed terms site:github.com', providers: ['tavily', 'brave', 'generic'], purpose: 'repository' }]);
   });
 
-  it('by default searches the web and two scholarly indexes, with one query aimed at official records', () => {
+  it('by default searches the web and three scholarly indexes, with one query aimed at official records', () => {
     const chosen = selectProviders(brief('When was the Brooklyn Bridge completed?'), WEB);
     expect(chosen.routes).toEqual(['default']);
-    expect(chosen.providers).toEqual(['tavily', 'openalex', 'crossref']);
+    expect(chosen.providers).toEqual(['tavily', 'openalex', 'core', 'crossref']);
     expect(chosen.extraQueries.map((extra) => extra.purpose)).toEqual(['official_record']);
     expect(chosen.extraQueries[0].providers).toEqual(['tavily']);
   });
@@ -72,7 +72,7 @@ describe('the provider registry', () => {
       webProviders: ['tavily'],
       isConfigured: (key) => key !== 'parallel',
     });
-    expect(chosen.providers).toEqual(['tavily']);
+    expect(chosen.providers).toEqual(['nsf_awards', 'tavily']);
     expect(chosen.notConfigured).toEqual(['parallel']);
   });
 

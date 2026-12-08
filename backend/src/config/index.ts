@@ -344,6 +344,8 @@ const config = {
     openAlexApiKey: process.env.OPENALEX_API_KEY || '',
     /** USPTO Open Data Portal key for patent search (https://data.uspto.gov/apis/getting-started). Without it patent search is not configured. */
     usptoApiKey: process.env.USPTO_API_KEY || '',
+    /** CORE key for open-access full-text search (free, https://core.ac.uk/services/api). Without it CORE search is not configured. */
+    coreApiKey: process.env.CORE_API_KEY || '',
     crossrefUserAgent: process.env.CROSSREF_USER_AGENT || 'ResearchOne/1.0 (mailto:hello@researchone.io)',
   },
 

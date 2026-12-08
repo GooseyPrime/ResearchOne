@@ -82,6 +82,10 @@ vi.mock('../services/discovery/providers/arxivSearch', () => ({ ArxivSearchProvi
 vi.mock('../services/discovery/providers/pubmedCentralSearch', () => ({ PubmedCentralSearchProvider: fakeProvider('pmc') }));
 vi.mock('../services/discovery/providers/usptoSearch', () => ({ UsptoSearchProvider: fakeProvider('uspto') }));
 vi.mock('../services/discovery/providers/clinicalTrialsSearch', () => ({ ClinicalTrialsSearchProvider: fakeProvider('clinicaltrials') }));
+vi.mock('../services/discovery/providers/coreSearch', () => ({ CoreSearchProvider: fakeProvider('core') }));
+vi.mock('../services/discovery/providers/dataciteSearch', () => ({ DataciteSearchProvider: fakeProvider('datacite') }));
+vi.mock('../services/discovery/providers/nihReporterSearch', () => ({ NihReporterSearchProvider: fakeProvider('nih_reporter') }));
+vi.mock('../services/discovery/providers/nsfAwardsSearch', () => ({ NsfAwardsSearchProvider: fakeProvider('nsf_awards') }));
 
 import { runDiscoveryOrchestrator } from '../services/discovery/discoveryOrchestrator';
 import { config, discoveryIngestFloor, discoveryQueryBudget, runWithFlags } from '../config';
@@ -165,7 +169,7 @@ describe('choosing search providers by request', () => {
       })
     );
     for (const key of ACADEMIC) expect(called().has(key)).toBe(false);
-    expect([...called()].sort()).toEqual(['parallel', 'tavily']);
+    expect([...called()].sort()).toEqual(['nsf_awards', 'parallel', 'tavily']);
   });
 
   // Changed 8 Oct 2026 on Brandon's order: a scholarly-only service is not searched

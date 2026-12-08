@@ -290,6 +290,7 @@ SCITE_API_KEY=
 SCITE_BASE_URL=https://api.scite.ai/v1
 OPENALEX_USER_AGENT=ResearchOne/1.0 (mailto:ops@researchone.io)
 CROSSREF_USER_AGENT=ResearchOne/1.0 (mailto:ops@researchone.io)
+CORE_API_KEY=
 
 # Parallel monitor / Living Reports (WO T)
 PARALLEL_MONITOR_API_KEY=

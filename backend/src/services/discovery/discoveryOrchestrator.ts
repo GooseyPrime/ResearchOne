@@ -57,6 +57,7 @@ import {
   providerRoutingEnabled,
 } from '../../config';
 import { providersForRequest, selectProviders, sourceDescriptionsFor, type DiscoveryRoute, type ProviderKey, type ProviderSelection } from './providerRouting';
+import { notePossiblePause, pauseFor } from './providerPause';
 import { isSpecialistAgentId, type SpecialistAgentId } from '../reasoning/agentCapabilityRegistry';
 import {
   DiscoveryPlan,
@@ -621,7 +622,10 @@ async function runDiscoveryOrchestratorInner(args: {
       // `allCandidates` is still safe: each provider processes its results in one synchronous
       // block before awaiting `persistDiscoveryEvent`, so no interleaved double-insert races.
       const only = queryProviders.get(searchQuery);
-      const searchers = only ? orderedProviders.filter((candidate) => only.has(candidate.name)) : orderedProviders;
+      const eligible = only ? orderedProviders.filter((candidate) => only.has(candidate.name)) : orderedProviders;
+      // A service that answered "payment required" or "too many requests" is
+      // left out until its pause is up (providerPause.ts).
+      const searchers = eligible.filter((candidate) => pauseFor(candidate.name) === null);
       const providerResults = await Promise.allSettled(
         searchers.map(async (provider) => {
           // Slice 7. Providers return [] when they cannot search, so a failure is
@@ -632,6 +636,17 @@ async function runDiscoveryOrchestratorInner(args: {
             maxResults: config.discovery.maxResults,
             ...(routing ? { onFailure: (reason: unknown) => { failure = { reason }; } } : {}),
           });
+          if (failure) {
+            const pause = notePossiblePause(provider.name, (failure as { reason: unknown }).reason);
+            if (pause) {
+              logger.warn(`[discovery:${runId}] ${provider.name} answered ${pause.httpStatus}; leaving it out of searches until ${new Date(pause.until).toISOString()}`);
+              await persistDiscoveryEvent(runId, 'provider_paused', provider.name, searchQuery, 0, 0, {
+                round: roundNumber,
+                http_status: pause.httpStatus,
+                until: new Date(pause.until).toISOString(),
+              });
+            }
+          }
 
           let newCount = 0;
           for (const found of results) {
