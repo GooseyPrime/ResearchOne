@@ -117,6 +117,12 @@ provider is part of the key because two providers can publish one model id
 at different prices. The answering provider is written to the row's
 `metadata.provider`.
 
+A call OpenRouter answered, for a model `model_pricing` has no row for, is
+priced from OpenRouter's public model list, read live and cached for an hour
+(`telemetry/openRouterLivePrices.ts`). A table row still wins. A new model is
+therefore costed from its first call, with no row added by hand. Another
+provider's call is never priced from that list.
+
 Models not present in `model_pricing` resolve to `(0, 0)` and the row
 is logged at `WARN` level with model id. Cost shows as `$0.00` but the
 row still exists with tokens — operators see "we used model X 14,200

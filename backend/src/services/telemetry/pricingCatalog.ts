@@ -15,6 +15,7 @@
  */
 import { adminQuery } from '../../db/pool';
 import { logger } from '../../utils/logger';
+import { openRouterLivePrice } from './openRouterLivePrices';
 
 export interface ModelPrice {
   readonly inputPricePer1mUsd: number;
@@ -34,6 +35,13 @@ const ZERO_PRICE: ModelPrice = Object.freeze({
 const TTL_MS = 60_000;
 const cache = new Map<string, CacheEntry>();
 const unknownModelsLogged = new Set<string>();
+
+/** Says once per process, per model, that a model's calls are being recorded with no price. */
+function warnUnknownModelOnce(model: string): void {
+  if (unknownModelsLogged.has(model)) return;
+  unknownModelsLogged.add(model);
+  logger.warn('cost-sidecar: no price configured for model', { model });
+}
 
 /**
  * Look up the current price for a model. Best-effort and non-throwing.
@@ -65,10 +73,7 @@ export async function getModelPrice(model: string): Promise<ModelPrice> {
     );
 
     if (rows.length === 0) {
-      if (!unknownModelsLogged.has(model)) {
-        unknownModelsLogged.add(model);
-        logger.warn('cost-sidecar: no price configured for model', { model });
-      }
+      warnUnknownModelOnce(model);
       cache.set(model, { price: ZERO_PRICE, loadedAt: Date.now() });
       return ZERO_PRICE;
     }
@@ -139,8 +144,9 @@ async function findActivePrice(key: string): Promise<ModelPrice | null> {
 /**
  * The price of one model call, by the provider that answered it (RJ-021).
  *
- * OpenRouter and Hugging Face calls are priced as before, from the
- * `model_pricing` row for the model id.
+ * An OpenRouter call is priced from the `model_pricing` row for the model id,
+ * and when the table has no row for it, from OpenRouter's own published price,
+ * read live.
  *
  * Anthropic, NVIDIA and Together (RJ-024) calls are priced, in order, from:
  *   1. the `model_pricing` row keyed `<provider>:<model id>`, when an operator
@@ -178,6 +184,20 @@ export async function getCallPricing(args: {
   if (args.provider === 'huggingface_inference') {
     const row = await findActivePrice(`huggingface_inference:${args.model}`);
     if (row) return { price: row, known: true };
+  }
+  // A call OpenRouter answered, for a model the table has no row for, is
+  // priced from OpenRouter's own published list (openRouterLivePrices.ts).
+  // The table row still wins when there is one.
+  if (!args.provider || args.provider === 'openrouter') {
+    const row = await findActivePrice(args.model);
+    if (row) return { price: row, known: true };
+    const live = await openRouterLivePrice(args.model);
+    if (live) return { price: live, known: true };
+    // Neither source knows the model. Said here, because the table lookup
+    // above has already cached the miss and `getModelPrice` would return it
+    // without reaching its own warning (Codex review, PR #299).
+    warnUnknownModelOnce(args.model);
+    return { price: ZERO_PRICE, known: false };
   }
   const price = await getModelPrice(args.model);
   return { price, known: price !== ZERO_PRICE };
