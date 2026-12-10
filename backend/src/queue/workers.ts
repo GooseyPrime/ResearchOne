@@ -1,5 +1,5 @@
 import { progressEventForBroadcast } from '../services/reasoning/customerFailureMessage';
-import { Worker, Job } from 'bullmq';
+import { Worker, Job, UnrecoverableError } from 'bullmq';
 import { Server as SocketIOServer } from 'socket.io';
 import { createRedisConnection } from './redis';
 import { QUEUE_NAMES } from './queues';
@@ -12,6 +12,11 @@ import {
   isResearchJobParkedAtPlanGate,
   type RunSummaryPayload,
 } from '../services/reasoning/researchOrchestrator';
+import type {
+  ProgressCallback,
+  ResearchJobData,
+  ResearchJobResult,
+} from '../services/reasoning/researchOrchestratorTypes';
 import {
   RESEARCH_JOB_RESUME_AFTER_PLAN,
   researchStartedNotice,
@@ -24,9 +29,166 @@ import { ResearchCancelledError } from '../services/researchCancellation';
 import {
   classifyResearchFailureForSocket,
   isBenignPlanResumeAwaitingConfirm,
+  shouldPreventResearchJobReplay,
 } from '../utils/researchFailureRouting';
 import { createResearchWorker } from './createResearchWorker';
 import { createPrivateEmitter } from '../realtime/privateEmit';
+
+export interface ResearchWorkerProcessorDeps {
+  runResearchJob: (data: ResearchJobData, onProgress: ProgressCallback) => Promise<ResearchJobResult>;
+  resumeAfterPlanConfirmation: (
+    runId: string,
+    confirmedPlanId: string,
+    onProgress: ProgressCallback
+  ) => Promise<ResearchJobResult>;
+  emitRun: (runId: string, event: string, data: unknown) => void;
+  runListsChanged: (runId: string, withReports: boolean) => void;
+}
+
+export function createResearchJobProcessor(deps: ResearchWorkerProcessorDeps) {
+  const { emitRun, runListsChanged } = deps;
+  return async (job: Job): Promise<unknown> => {
+    if (job.name === RESEARCH_JOB_RESUME_AFTER_PLAN) {
+      const data = job.data as ResearchResumeAfterPlanJobData;
+      const { runId, confirmedPlanId } = data;
+      logger.info(`Research resume-after-plan job started: ${job.id}`);
+      emitRun(runId, 'research:progress', researchStartedNotice(runId));
+      try {
+        const result = await deps.resumeAfterPlanConfirmation(runId, confirmedPlanId, (update) => {
+          void job.updateProgress(update);
+          emitRun(runId, 'research:progress', update);
+        });
+        if (isResearchJobParkedAtPlanGate(result)) {
+          emitRun(result.runId, 'research:plan_ready_for_confirmation', {
+            runId: result.runId,
+            planId: result.planId,
+            planPayload: result.planPayload,
+            refinementRounds: result.refinementRounds,
+          });
+          runListsChanged(result.runId, false);
+          return result;
+        }
+        // A gate failure produces a report row but is NOT a completion. Sent
+        // as `research:completed`, the UI showed a success notification and
+        // navigated to a report that had not passed its contract, before the
+        // corrected summary arrived (Codex P1 review, PR #212).
+        emitRun(
+          runId,
+          result.completedCleanly ? 'research:completed' : 'research:quality_gate_failed',
+          result
+        );
+        if (result.summary) {
+          emitRun(runId, 'run:summary', result.summary);
+        }
+        runListsChanged(runId, true);
+        return result;
+      } catch (err) {
+        if (err instanceof ResearchCancelledError) {
+          emitRun(runId, 'research:cancelled', { runId });
+          const cancelledSummary = (err as Error & { summary?: RunSummaryPayload }).summary;
+          if (cancelledSummary) {
+            emitRun(runId, 'run:summary', cancelledSummary);
+          }
+          runListsChanged(runId, false);
+          return { cancelled: true, runId };
+        }
+        const e = err as Error & {
+          runId?: string;
+          stage?: string;
+          percent?: number;
+          message?: string;
+          retryable?: boolean;
+          code?: string;
+          failureMeta?: Record<string, unknown>;
+          summary?: RunSummaryPayload;
+        };
+        if (isBenignPlanResumeAwaitingConfirm(e)) {
+          logger.info('plan_resume_awaiting_confirm', {
+            runId,
+            confirmedPlanId,
+            message: e.message,
+          });
+          throw err;
+        }
+        const decision = classifyResearchFailureForSocket(e, runId);
+        emitRun(runId, decision.event, decision.payload);
+        if (e.summary) {
+          emitRun(runId, 'run:summary', e.summary);
+        }
+        runListsChanged(runId, true);
+        if (shouldPreventResearchJobReplay(e)) {
+          throw new UnrecoverableError(e.message || (err instanceof Error ? err.message : 'Research run failed'));
+        }
+        throw err;
+      }
+    }
+
+    const jobData = job.data as ResearchJobData;
+    logger.info(`Research job started: ${job.id}`);
+    emitRun(jobData.runId, 'research:progress', researchStartedNotice(jobData.runId));
+    try {
+      const result = await deps.runResearchJob(jobData, (update) => {
+        void job.updateProgress(update);
+        emitRun(jobData.runId, 'research:progress', update);
+      });
+      if (isResearchJobParkedAtPlanGate(result)) {
+        emitRun(result.runId, 'research:plan_ready_for_confirmation', {
+          runId: result.runId,
+          planId: result.planId,
+          planPayload: result.planPayload,
+          refinementRounds: result.refinementRounds,
+        });
+        runListsChanged(result.runId, false);
+        return result;
+      }
+      // Same branch as the primary worker: a gate failure is not a completion.
+      emitRun(
+        jobData.runId,
+        result.completedCleanly ? 'research:completed' : 'research:quality_gate_failed',
+        result
+      );
+      if (result.summary) {
+        emitRun(jobData.runId, 'run:summary', result.summary);
+      }
+      runListsChanged(jobData.runId, true);
+      return result;
+    } catch (err) {
+      if (err instanceof ResearchCancelledError) {
+        emitRun(jobData.runId, 'research:cancelled', { runId: jobData.runId });
+        const cancelledSummary = (err as Error & { summary?: RunSummaryPayload }).summary;
+        if (cancelledSummary) {
+          emitRun(jobData.runId, 'run:summary', cancelledSummary);
+        }
+        runListsChanged(jobData.runId, false);
+        return { cancelled: true, runId: jobData.runId };
+      }
+      const e = err as Error & {
+        runId?: string;
+        stage?: string;
+        percent?: number;
+        message?: string;
+        retryable?: boolean;
+        code?: string;
+        failureMeta?: Record<string, unknown>;
+        summary?: RunSummaryPayload;
+      };
+      // Differentiate aborted (no retries remain) from failed (retryable);
+      // the frontend listens for both events and shows distinct status.
+      // The orchestrator throws a *budget-finalized* error shape so this
+      // socket event matches the DB row that was just written.
+      const decision = classifyResearchFailureForSocket(e, jobData.runId);
+      emitRun(jobData.runId, decision.event, decision.payload);
+      if (e.summary) {
+        emitRun(jobData.runId, 'run:summary', e.summary);
+      }
+      runListsChanged(jobData.runId, true);
+      if (shouldPreventResearchJobReplay(e)) {
+        throw new UnrecoverableError(e.message || (err instanceof Error ? err.message : 'Research run failed'));
+      }
+      throw err;
+    }
+  };
+}
 
 async function markInterruptedResearchRuns(): Promise<void> {
   const rows = await query<{ id: string }>(`SELECT id FROM research_runs WHERE status='running' ORDER BY created_at DESC LIMIT 1000`);
@@ -107,139 +269,12 @@ export async function startWorkers(io: SocketIOServer): Promise<void> {
 
   // ─── Research Worker ─────────────────────────────────────────────────
   createResearchWorker(
-    async (job: Job) => {
-      if (job.name === RESEARCH_JOB_RESUME_AFTER_PLAN) {
-        const data = job.data as ResearchResumeAfterPlanJobData;
-        const { runId, confirmedPlanId } = data;
-        logger.info(`Research resume-after-plan job started: ${job.id}`);
-        emitRun(runId, 'research:progress', researchStartedNotice(runId));
-        try {
-          const result = await resumeAfterPlanConfirmation(runId, confirmedPlanId, (update) => {
-            job.updateProgress(update);
-            emitRun(runId, 'research:progress', update);
-          });
-          if (isResearchJobParkedAtPlanGate(result)) {
-            emitRun(result.runId, 'research:plan_ready_for_confirmation', {
-              runId: result.runId,
-              planId: result.planId,
-              planPayload: result.planPayload,
-              refinementRounds: result.refinementRounds,
-            });
-            runListsChanged(result.runId, false);
-            return result;
-          }
-          // A gate failure produces a report row but is NOT a completion. Sent
-          // as `research:completed`, the UI showed a success notification and
-          // navigated to a report that had not passed its contract, before the
-          // corrected summary arrived (Codex P1 review, PR #212).
-          emitRun(
-            runId,
-            result.completedCleanly ? 'research:completed' : 'research:quality_gate_failed',
-            result
-          );
-          if (result.summary) {
-            emitRun(runId, 'run:summary', result.summary);
-          }
-          runListsChanged(runId, true);
-          return result;
-        } catch (err) {
-          if (err instanceof ResearchCancelledError) {
-            emitRun(runId, 'research:cancelled', { runId });
-            const cancelledSummary = (err as Error & { summary?: RunSummaryPayload }).summary;
-            if (cancelledSummary) {
-              emitRun(runId, 'run:summary', cancelledSummary);
-            }
-            runListsChanged(runId, false);
-            return { cancelled: true, runId };
-          }
-          const e = err as Error & {
-            runId?: string;
-            stage?: string;
-            percent?: number;
-            message?: string;
-            retryable?: boolean;
-            code?: string;
-            failureMeta?: Record<string, unknown>;
-            summary?: RunSummaryPayload;
-          };
-          if (isBenignPlanResumeAwaitingConfirm(e)) {
-            logger.info('plan_resume_awaiting_confirm', {
-              runId,
-              confirmedPlanId,
-              message: e.message,
-            });
-            throw err;
-          }
-          const decision = classifyResearchFailureForSocket(e, runId);
-          emitRun(runId, decision.event, decision.payload);
-          if (e.summary) {
-            emitRun(runId, 'run:summary', e.summary);
-          }
-          runListsChanged(runId, true);
-          throw err;
-        }
-      }
-
-      logger.info(`Research job started: ${job.id}`);
-      emitRun(job.data.runId, 'research:progress', researchStartedNotice(job.data.runId));
-      try {
-        const result = await runResearchJob(job.data, (update) => {
-          job.updateProgress(update);
-          emitRun(job.data.runId, 'research:progress', update);
-        });
-        if (isResearchJobParkedAtPlanGate(result)) {
-          emitRun(result.runId, 'research:plan_ready_for_confirmation', {
-            runId: result.runId,
-            planId: result.planId,
-            planPayload: result.planPayload,
-            refinementRounds: result.refinementRounds,
-          });
-          runListsChanged(result.runId, false);
-          return result;
-        }
-        // Same branch as the primary worker: a gate failure is not a completion.
-        emitRun(
-          job.data.runId,
-          result.completedCleanly ? 'research:completed' : 'research:quality_gate_failed',
-          result
-        );
-        if (result.summary) {
-          emitRun(job.data.runId, 'run:summary', result.summary);
-        }
-        runListsChanged(job.data.runId, true);
-        return result;
-      } catch (err) {
-        if (err instanceof ResearchCancelledError) {
-          emitRun(job.data.runId, 'research:cancelled', { runId: job.data.runId });
-          const cancelledSummary = (err as Error & { summary?: RunSummaryPayload }).summary;
-          if (cancelledSummary) {
-            emitRun(job.data.runId, 'run:summary', cancelledSummary);
-          }
-          runListsChanged(job.data.runId, false);
-          return { cancelled: true, runId: job.data.runId };
-        }
-        const e = err as Error & {
-          runId?: string;
-          stage?: string;
-          percent?: number;
-          message?: string;
-          retryable?: boolean;
-          failureMeta?: Record<string, unknown>;
-          summary?: RunSummaryPayload;
-        };
-        // Differentiate aborted (no retries remain) from failed (retryable);
-        // the frontend listens for both events and shows distinct status.
-        // The orchestrator throws a *budget-finalized* error shape so this
-        // socket event matches the DB row that was just written.
-        const decision = classifyResearchFailureForSocket(e, job.data.runId);
-        emitRun(job.data.runId, decision.event, decision.payload);
-        if (e.summary) {
-          emitRun(job.data.runId, 'run:summary', e.summary);
-        }
-        runListsChanged(job.data.runId, true);
-        throw err;
-      }
-    },
+    createResearchJobProcessor({
+      runResearchJob,
+      resumeAfterPlanConfirmation,
+      emitRun,
+      runListsChanged,
+    }),
     createRedisConnection(),
   );
 

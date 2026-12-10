@@ -61,7 +61,16 @@ import { applyDoiChecks, assignOccurrencesToSections, countShortfallSetsStatus, 
   guardLockedRepair,
   LOCKED_REPAIR_RULE, type CitationOccurrence, type LockedPassage } from './citationLock';
 import { recordDoiChecks, writeBoundCitations, type CitationWriter } from './citationBinding';
-import { digestRetrievedMaterial, gateFallbackStep, judgeRetrievedMaterial, logGateFallback, materialStep, readerInsufficientMessage } from './materialSufficiency';
+import {
+  buildMaterialLimitationsDirective,
+  digestRetrievedMaterial,
+  effectiveMaterialVerdict,
+  gateFallbackStep,
+  judgeRetrievedMaterial,
+  logGateFallback,
+  materialStep,
+  readerInsufficientMessage,
+} from './materialSufficiency';
 import { isoDay, type UsedSource } from './baselineReport';
 import { boundedReportForAudit, searchScopeGateContext, searchScopeNoteFor, type SearchPassSummary } from './searchScope';
 import { clearRunCancelled, isRunCancellationRequested, ResearchCancelledError } from '../researchCancellation';
@@ -2034,10 +2043,22 @@ async function runResearchJobInner(
     const resolvedWordTarget = lengthDecision.target;
     /** True only when the Layer 1 judge read the material and found it sufficient. Not set by the fallback. */
     let materialJudgedSufficient = false;
+    let materialUnresolvedGaps: string[] = [];
     if (baselineMethodRun) {
       const discoveryAvailable = config.discovery.enabled;
       const digestOf = () =>
-        digestRetrievedMaterial(allChunks.map((chunk) => ({ label: chunk.source_title || chunk.source_url || 'Source', text: chunk.content })));
+        digestRetrievedMaterial(
+          allChunks.map((chunk) => {
+            const baseLabel =
+              chunk.source_title && chunk.source_url && chunk.source_title !== chunk.source_url
+                ? `${chunk.source_title} (${chunk.source_url})`
+                : chunk.source_title || chunk.source_url || 'Source';
+            return {
+              label: chunk.attached_context === true ? `${baseLabel} [supplied subject material]` : baseLabel,
+              text: chunk.content,
+            };
+          })
+        );
       const judgeNow = () =>
         judgeRetrievedMaterial({
           request: researchQuery,
@@ -2067,9 +2088,14 @@ async function runResearchJobInner(
       if (step === 'discover_once') {
         extraPassUsed = true;
         await progress('discovery', 18, 'Looking for sources that can answer the request.', { substep: 'material_discovery' });
+        const materialGaps = judged.judgement?.missing?.slice(0, 6) ?? [];
+        const materialDiscoveryQuery =
+          materialGaps.length > 0
+            ? `${researchQuery}\n\nInformation gaps to look for:\n${materialGaps.map((gap) => `- ${gap}`).join('\n')}`
+            : researchQuery;
         const materialDiscoverySummary = await runDiscoveryOrchestrator({
           runId,
-          researchQuery,
+          researchQuery: materialDiscoveryQuery,
           plan: plan as unknown as Record<string, unknown>,
           filterTags,
           engineVersion,
@@ -2148,10 +2174,14 @@ async function runResearchJobInner(
         `UPDATE research_runs SET corpus_after = COALESCE(corpus_after, '{}'::jsonb) || $1::jsonb WHERE id=$2`,
         [JSON.stringify({ materialJudgement: judged.judgement, materialJudgeFailed: judged.failed, materialStep: step }), runId]
       );
-      materialJudgedSufficient = !judged.failed && judged.judgement?.sufficient === true;
+      const finalVerdict = !judged.failed && judged.judgement ? effectiveMaterialVerdict(judged.judgement) : null;
+      materialJudgedSufficient = finalVerdict === 'sufficient';
       if (step === 'stop') {
         const situation = extraPassUsed ? 'search_ran' : 'search_unavailable';
         throw new Error(readerInsufficientMessage(judged.judgement?.missing ?? sourceAssessment.gaps, situation));
+      }
+      if (!judged.failed && judged.judgement && judged.judgement.missing.length > 0) {
+        materialUnresolvedGaps = judged.judgement.missing;
       }
     }
 
@@ -2160,10 +2190,11 @@ async function runResearchJobInner(
       // confidence is expressed, never whether the artifact is produced.
       // Rule 37 R-L: never substitute a deterministic stub for synthesis.
       sourceFailureReason = sourceAssessment.reason;
+      const combinedGaps = Array.from(new Set([...sourceAssessment.gaps, ...materialUnresolvedGaps]));
       limitedSourcingDirective = buildLimitedSourcingDirective({
         intentId: orchProfile.intent as never,
         requestedArtifactCount,
-        gaps: sourceAssessment.gaps,
+        gaps: combinedGaps,
       });
       await progress('reasoning', 49, 'Supporting sources were limited; writing the full report with the uncertainty clearly marked.', {
         substep: 'low_evidence_labeled_delivery',
@@ -2181,6 +2212,11 @@ async function runResearchJobInner(
       adjudicativeEvidenceExhausted = true;
       await progress('reasoning', 49, 'No independent source was found for a finding that needs verifying; stopping rather than guessing.', {
         substep: 'adjudicative_evidence_exhausted',
+      });
+    } else if (materialUnresolvedGaps.length > 0) {
+      limitedSourcingDirective = buildMaterialLimitationsDirective(materialUnresolvedGaps);
+      await progress('reasoning', 49, 'Material is usable with stated limits; continuing to write the report.', {
+        substep: 'material_usable_with_limits',
       });
     }
 
