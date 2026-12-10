@@ -4,24 +4,61 @@ import { stripGradeLines } from './baselineReport';
 import type { EvidenceSufficiencyResult } from './sourceSufficiencyGate';
 import { REPORT_QUALITY_MODEL } from '../eval/reportQualityPrompt';
 
+export type MaterialVerdict = 'sufficient' | 'usable_with_limits' | 'insufficient';
+
 export interface MaterialJudgement {
   sufficient: boolean;
+  /** Three-way verdict distinguishing solid, usable-with-limits, and off-subject/absent material. */
+  verdict?: MaterialVerdict;
   reason: string;
   missing: string[];
 }
 
 export type MaterialStep = 'proceed' | 'discover_once' | 'stop' | 'use_gate';
 
+const VALID_VERDICTS: ReadonlySet<string> = new Set<MaterialVerdict>([
+  'sufficient',
+  'usable_with_limits',
+  'insufficient',
+]);
+
+export function effectiveMaterialVerdict(judgement: MaterialJudgement): MaterialVerdict {
+  if (judgement.verdict && VALID_VERDICTS.has(judgement.verdict)) {
+    return judgement.verdict;
+  }
+  return judgement.sufficient ? 'sufficient' : 'insufficient';
+}
+
 export function parseMaterialJudgement(raw: string): MaterialJudgement | null {
   const match = raw.match(/\{[\s\S]*\}/);
   if (!match) return null;
   try {
-    const parsed = JSON.parse(match[0]) as { sufficient?: unknown; reason?: unknown; missing?: unknown };
-    if (typeof parsed.sufficient !== 'boolean') return null;
+    const parsed = JSON.parse(match[0]) as {
+      verdict?: unknown;
+      sufficient?: unknown;
+      reason?: unknown;
+      missing?: unknown;
+    };
+    const rawVerdict = typeof parsed.verdict === 'string' ? parsed.verdict.trim().toLowerCase() : '';
+    const verdict: MaterialVerdict | null = VALID_VERDICTS.has(rawVerdict)
+      ? (rawVerdict as MaterialVerdict)
+      : null;
+
+    if (!verdict && typeof parsed.sufficient !== 'boolean') return null;
+
+    const resolvedVerdict: MaterialVerdict =
+      verdict ?? (parsed.sufficient ? 'sufficient' : 'insufficient');
+    const sufficient = resolvedVerdict === 'sufficient';
+
     return {
-      sufficient: parsed.sufficient,
+      sufficient,
+      verdict: resolvedVerdict,
       reason: typeof parsed.reason === 'string' ? parsed.reason.trim() : '',
-      missing: Array.isArray(parsed.missing) ? parsed.missing.filter((item): item is string => typeof item === 'string' && item.trim().length > 0) : [],
+      missing: Array.isArray(parsed.missing)
+        ? parsed.missing
+            .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+            .map((item) => item.trim())
+        : [],
     };
   } catch {
     return null;
@@ -49,6 +86,11 @@ export function readerInsufficientMessage(missing: string[], situation: ReaderSe
  * The material judge decides whether a non-adjudicative switched-on run can be written.
  * A sealed corpus is a designed state and is not itself a reason to stop.
  * A failed judge does not pass and does not skip a search; the count gate is used and logged.
+ *
+ * When material is `usable_with_limits` (on-topic and usable for an honest report with
+ * clearly stated limits, though some concrete inputs are absent), outside search gets one
+ * pass if available; after that the run proceeds and carries the named gaps into synthesis.
+ * Only `insufficient` material (absent, unreadable, or off-subject) ends the run.
  */
 export function materialStep(args: {
   judgement: MaterialJudgement | null;
@@ -57,7 +99,12 @@ export function materialStep(args: {
   extraPassUsed: boolean;
 }): MaterialStep {
   if (args.judgeFailed || !args.judgement) return 'use_gate';
-  if (args.judgement.sufficient) return 'proceed';
+  const verdict = effectiveMaterialVerdict(args.judgement);
+  if (verdict === 'sufficient') return 'proceed';
+  if (verdict === 'usable_with_limits') {
+    if (args.discoveryAvailable && !args.extraPassUsed) return 'discover_once';
+    return 'proceed';
+  }
   if (args.discoveryAvailable && !args.extraPassUsed) return 'discover_once';
   return 'stop';
 }
@@ -92,6 +139,79 @@ export function digestRetrievedMaterial(chunks: Array<{ label: string; text: str
     .join('\n\n');
 }
 
+/**
+ * Build the system and user messages for the material-sufficiency judge.
+ *
+ * Exported as a pure helper so regression tests can verify both the framing
+ * (usable report with stated limits vs. perfectionism; source inputs vs.
+ * report outputs) and end-to-end judge execution without live model calls.
+ */
+export function buildMaterialJudgementMessages(args: {
+  request: string;
+  plan: unknown;
+  material: string;
+}): Array<{ role: 'system' | 'user'; content: string }> {
+  const material = stripGradeLines(args.material);
+  const prompt = `Request:
+${args.request}
+
+Plan:
+${JSON.stringify(args.plan).slice(0, 2000)}
+
+Retrieved material:
+${material}
+
+Decide whether a useful, honest report can be written from the retrieved material above, stating plainly what could not be established.
+
+Rules for judging:
+1. INPUT vs. OUTPUT: Separate source material the report needs as INPUT (facts about the subject, relevant domain or market context, documented criteria, profiles, or background) from the OUTPUT the report itself is asked to produce (novel ideas, investor or partner matches, rankings, comparisons, strategies, recommendations, or unconventional/wild-card angles). Never list requested output as "missing" from the retrieved material.
+2. USABLE WITH LIMITS vs. INSUFFICIENT: Ask whether a useful, honest report with clearly stated limits can be written from this material — not whether every potentially helpful fact is already present. For open-ended, exploratory, advisory, or early-stage company requests, non-public or secondary facts (such as private revenue, funding stage, traction, team history, or unpublished technical details) are often absent from public pages. Missing secondary or non-public details do NOT make usable on-topic material insufficient when the retrieved passages cover the subject or relevant domain well enough to ground a real analysis.
+3. WHEN TO MARK "insufficient": Mark "insufficient" ONLY when the retrieved material is absent, unreadable, or off-subject (unrelated to the request, or completely missing the specific named subject or core factual record so that writing a report would require inventing the core facts).
+4. A sealed shared corpus is not missing material. Judge only the retrieved material shown above.
+
+Choose one verdict:
+- "sufficient": The retrieved material covers the core inputs well enough to write a solid report now (list any minor unresolved input gaps in "missing" so the report states them as limits).
+- "usable_with_limits": The retrieved material is on-topic and usable enough to write a helpful, honest report with clearly stated limits, though some concrete input facts are missing (list only concrete missing input facts in "missing").
+- "insufficient": The retrieved material is absent, unusable, or off-subject and cannot support an honest report (list the core missing inputs in "missing").
+
+Return strict JSON only: {"verdict":"sufficient"|"usable_with_limits"|"insufficient","sufficient":boolean,"reason":string,"missing":string[]}. Set "sufficient" to true only when "verdict" is "sufficient".`;
+
+  return [
+    {
+      role: 'system',
+      content:
+        'Judge whether the retrieved material can support a useful, honest research report with clearly stated limits. Separate source material needed as INPUT from the analysis or deliverable the report itself must produce as OUTPUT. Return JSON only.',
+    },
+    { role: 'user', content: prompt },
+  ];
+}
+
+/**
+ * Synthesis directive carrying concrete unresolved input gaps from a passing
+ * material judgement into the report writer so the report states plainly what
+ * could not be established without fabricating facts or refusing the request.
+ */
+export function buildMaterialLimitationsDirective(missing: string[]): string | null {
+  const cleaned = Array.from(
+    new Set(
+      missing
+        .map((item) => item.replace(/\s+/g, ' ').trim().replace(/[.]+$/, ''))
+        .filter(Boolean)
+    )
+  );
+  if (cleaned.length === 0) return null;
+
+  return [
+    'STATED MATERIAL LIMITS FOR THIS REPORT:',
+    'The retrieved sources support a useful analysis, but some specific facts could not be established from the available material.',
+    'Write the complete requested report using the retrieved sources and clear reasoning, while following these rules:',
+    '- Do NOT invent, assume, or fabricate facts, figures, or attributes that are not in the retrieved sources.',
+    '- Do NOT refuse or abort the analysis because these details were absent; deliver the full requested comparison, ranking, matching, ideas, or recommendations.',
+    '- State plainly what could not be established from the available sources, naming these limits clearly in "Limits of this report" (and briefly in the summary where central to the answer):',
+    ...cleaned.map((item) => `- ${item}`),
+  ].join('\n');
+}
+
 export async function judgeRetrievedMaterial(args: {
   request: string;
   plan: unknown;
@@ -101,8 +221,11 @@ export async function judgeRetrievedMaterial(args: {
   callModel?: typeof callRoleModel;
 }): Promise<{ judgement: MaterialJudgement | null; failed: boolean; attempts: number }> {
   const caller = args.callModel ?? callRoleModel;
-  const material = stripGradeLines(args.material);
-  const prompt = `Request:\n${args.request}\n\nPlan:\n${JSON.stringify(args.plan).slice(0, 2000)}\n\nRetrieved material:\n${material}\n\nA sealed shared corpus is not missing material. Judge only the material above. Is it of suitable quality and content to answer the request? Return strict JSON only: {"sufficient":boolean,"reason":string,"missing":string[]}`;
+  const messages = buildMaterialJudgementMessages({
+    request: args.request,
+    plan: args.plan,
+    material: args.material,
+  });
   // Two tries, both with the judge's one model: the second is for a reply that
   // could not be read. A different model is never asked in its place (RJ-025);
   // a refused provider has already been handled inside `callRoleModel`.
@@ -115,10 +238,7 @@ export async function judgeRetrievedMaterial(args: {
         byokApiKeyOverride: args.byokApiKeyOverride,
         baselineLayer: false,
         runtimeOverrides: overrides,
-        messages: [
-          { role: 'system', content: 'Judge whether the retrieved material can answer the request. Return JSON only.' },
-          { role: 'user', content: prompt },
-        ],
+        messages,
       });
       const judgement = parseMaterialJudgement(result.content);
       if (judgement) return { judgement, failed: false, attempts: index + 1 };

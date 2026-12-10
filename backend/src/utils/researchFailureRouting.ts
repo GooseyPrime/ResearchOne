@@ -30,6 +30,27 @@ export function isBenignPlanResumeAwaitingConfirm(err: ResearchJobFailureLike): 
   return err.code === PLAN_RESUME_INVALID_CODE && err.retryable === true;
 }
 
+/**
+ * Whether a research-worker failure must throw BullMQ `UnrecoverableError` to
+ * stop automatic queue retries.
+ *
+ * `research:resume_after_plan` is enqueued with `attempts: 8` ONLY to cover the
+ * brief Rule 33 queue-before-confirm window (`isBenignPlanResumeAwaitingConfirm`)
+ * and transient pre-run lookup glitches. Once the orchestrator has processed and
+ * classified a run failure (`failureMeta` present — whether terminal `aborted` or
+ * user-resumable `failed`), or when a failure is explicitly non-retryable or a
+ * permanent `PLAN_RESUME_INVALID` (e.g. cleared `resume_job_payload`), BullMQ
+ * must NOT replay the job; application-level `retry-from-failure` is the sole
+ * retry path for research runs (matching `researchQueue`'s `attempts: 1` rule).
+ */
+export function shouldPreventResearchJobReplay(err: ResearchJobFailureLike): boolean {
+  if (isBenignPlanResumeAwaitingConfirm(err)) return false;
+  if (err.failureMeta !== undefined) return true;
+  if (err.retryable === false) return true;
+  if (err.code === PLAN_RESUME_INVALID_CODE) return true;
+  return false;
+}
+
 export interface ResearchFailureSocketDecision {
   event: 'research:failed' | 'research:aborted';
   payload: {
