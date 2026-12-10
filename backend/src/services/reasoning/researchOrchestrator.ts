@@ -12,6 +12,7 @@ import {
   type ModelRole,
 } from '../openrouter/openrouterService';
 import { retrieveChunksWithAudit, RetrievedChunk } from '../retrieval/retrievalService';
+import { attachedMaterialProgressLabel, retrieveRunAttachedChunks } from '../retrieval/runAttachedPassages';
 import { runDiscoveryOrchestrator } from '../discovery/discoveryOrchestrator';
 import { relevanceCheckMessage, retrievalCheckMessage, type RelevanceCheckReport } from '../discovery/relevanceGate';
 import { documentsSetAsideAtRetrieval, relevanceCheckCausedShortfall, type RunRelevanceScope } from '../retrieval/runRelevanceFilter';
@@ -1556,6 +1557,27 @@ async function runResearchJobInner(
             // already ran against the full query text.
             detail: rqStr,
           }
+        );
+      }
+      // What the person attached is what the request is about. The searches
+      // above take the passages closest to their own wording, which can leave
+      // every attached page out, so a share of the attached material is added.
+      const attachedChunks = await retrieveRunAttachedChunks({ runId, queryText: researchQuery });
+      let attachedAdded = 0;
+      for (const c of attachedChunks) {
+        if (!seenIds.has(c.id)) {
+          seenIds.add(c.id);
+          allChunks.push(c);
+          attachedAdded += 1;
+        }
+      }
+      if (attachedChunks.length > 0) {
+        logger.info(`[${runId}] Attached material: ${attachedChunks.length} passage(s) read, ${attachedAdded} added`);
+        await progress(
+          'retrieval',
+          RETRIEVAL_PROGRESS_CAP,
+          attachedMaterialProgressLabel(attachedAdded),
+          { substep: 'attached_material_added', chunkCount: allChunks.length }
         );
       }
     } else {
