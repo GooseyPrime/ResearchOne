@@ -13,6 +13,7 @@ import {
 } from '../openrouter/openrouterService';
 import { retrieveChunksWithAudit, RetrievedChunk } from '../retrieval/retrievalService';
 import { attachedMaterialProgressLabel, retrieveRunAttachedChunks } from '../retrieval/runAttachedPassages';
+import { ATTACHED_CONTEXT_LINE, keepAttachedWithinCap } from './attachedContext';
 import { runDiscoveryOrchestrator } from '../discovery/discoveryOrchestrator';
 import { relevanceCheckMessage, retrievalCheckMessage, type RelevanceCheckReport } from '../discovery/relevanceGate';
 import { documentsSetAsideAtRetrieval, relevanceCheckCausedShortfall, type RunRelevanceScope } from '../retrieval/runRelevanceFilter';
@@ -1695,11 +1696,14 @@ async function runResearchJobInner(
         await progress('reasoning', 42, 'Running the specialist analyses...', {
           substep: 'specialist_started',
         });
+        // The specialists read only the start of the material. Attached
+        // passages come last, so they are given a place inside that start.
+        const specialistSourceContext = keepAttachedWithinCap(sourceContext, MAX_SOURCE_CONTEXT_CHARS);
         const specialistExecution = await runSpecialistExecution({
           runId,
           query: researchQuery,
           plan,
-          sourceContext,
+          sourceContext: specialistSourceContext,
           executionPlan: canonicalExecutionPlan,
           researchBrief: confirmedResearchBrief,
           engineVersion: v2.engineVersion,
@@ -1708,7 +1712,7 @@ async function runResearchJobInner(
           // Chunk ids that actually survived the shared-context cap so scoped
           // retrieval does not re-deduplicate chunks that were truncated away.
           sharedContextChunkIds: (() => {
-            const cappedContext = sourceContext.slice(0, MAX_SOURCE_CONTEXT_CHARS);
+            const cappedContext = specialistSourceContext.slice(0, MAX_SOURCE_CONTEXT_CHARS);
             const ids = new Set<string>();
             const idPattern = /\[CHUNK \d+\] ID: ([^\n]+)/g;
             let m;
@@ -3811,10 +3815,6 @@ function extractAxiosProviderMessage(err: AxiosError): string {
   }
   return err.message;
 }
-
-/** Shown to the analysts on a passage the person attached to the run and no search found. */
-export const ATTACHED_CONTEXT_LINE =
-  'Supplied by the person asking: this describes the subject of the request. It is not independent evidence.';
 
 export function formatSourceContext(chunks: RetrievedChunk[]): string {
   return chunks
