@@ -12,6 +12,8 @@ import {
   type ModelRole,
 } from '../openrouter/openrouterService';
 import { retrieveChunksWithAudit, RetrievedChunk } from '../retrieval/retrievalService';
+import { attachedMaterialProgressLabel, retrieveRunAttachedChunks } from '../retrieval/runAttachedPassages';
+import { ATTACHED_CONTEXT_LINE, keepAttachedWithinCap } from './attachedContext';
 import { runDiscoveryOrchestrator } from '../discovery/discoveryOrchestrator';
 import { relevanceCheckMessage, retrievalCheckMessage, type RelevanceCheckReport } from '../discovery/relevanceGate';
 import { documentsSetAsideAtRetrieval, relevanceCheckCausedShortfall, type RunRelevanceScope } from '../retrieval/runRelevanceFilter';
@@ -1558,6 +1560,27 @@ async function runResearchJobInner(
           }
         );
       }
+      // What the person attached is what the request is about. The searches
+      // above take the passages closest to their own wording, which can leave
+      // every attached page out, so a share of the attached material is added.
+      const attachedChunks = await retrieveRunAttachedChunks({ runId, queryText: researchQuery });
+      let attachedAdded = 0;
+      for (const c of attachedChunks) {
+        if (!seenIds.has(c.id)) {
+          seenIds.add(c.id);
+          allChunks.push(c);
+          attachedAdded += 1;
+        }
+      }
+      if (attachedChunks.length > 0) {
+        logger.info(`[${runId}] Attached material: ${attachedChunks.length} passage(s) read, ${attachedAdded} added`);
+        await progress(
+          'retrieval',
+          RETRIEVAL_PROGRESS_CAP,
+          attachedMaterialProgressLabel(attachedAdded),
+          { substep: 'attached_material_added', chunkCount: allChunks.length }
+        );
+      }
     } else {
       await progress('retrieval', 20, 'Gathering passages is not needed for this kind of request', { substep: 'stage_skipped' });
     }
@@ -1673,11 +1696,14 @@ async function runResearchJobInner(
         await progress('reasoning', 42, 'Running the specialist analyses...', {
           substep: 'specialist_started',
         });
+        // The specialists read only the start of the material. Attached
+        // passages come last, so they are given a place inside that start.
+        const specialistSourceContext = keepAttachedWithinCap(sourceContext, MAX_SOURCE_CONTEXT_CHARS);
         const specialistExecution = await runSpecialistExecution({
           runId,
           query: researchQuery,
           plan,
-          sourceContext,
+          sourceContext: specialistSourceContext,
           executionPlan: canonicalExecutionPlan,
           researchBrief: confirmedResearchBrief,
           engineVersion: v2.engineVersion,
@@ -1686,7 +1712,7 @@ async function runResearchJobInner(
           // Chunk ids that actually survived the shared-context cap so scoped
           // retrieval does not re-deduplicate chunks that were truncated away.
           sharedContextChunkIds: (() => {
-            const cappedContext = sourceContext.slice(0, MAX_SOURCE_CONTEXT_CHARS);
+            const cappedContext = specialistSourceContext.slice(0, MAX_SOURCE_CONTEXT_CHARS);
             const ids = new Set<string>();
             const idPattern = /\[CHUNK \d+\] ID: ([^\n]+)/g;
             let m;
@@ -2413,6 +2439,7 @@ async function runResearchJobInner(
         // source is flagged to the writer, and each finding is saved with the
         // citations of its source.
         const tierByChunk = new Map(allChunks.map((chunk) => [chunk.id, chunk.authority_tier ?? null]));
+        const attachedContextIds = new Set(allChunks.filter((chunk) => chunk.attached_context === true).map((chunk) => chunk.id));
         lockedPassages = issuePassages(allChunks, referenceSources, new Map(sourceRows.map((row) => [row.id, row.source_id]))).map((passage) => {
           const found = linkCheckByChunk.get(passage.chunkId);
           // Slice 6. A passage carries its source's standing only when retrieval ranked it (switch on).
@@ -2422,6 +2449,7 @@ async function runResearchJobInner(
             retracted: found?.retracted === true,
             doiCheck: found ? { status: found.status, notice: found.notice } : null,
             ...(standing ? { standing } : {}),
+            ...(attachedContextIds.has(passage.chunkId) ? { suppliedByRequester: true } : {}),
           };
         });
         const doiCheckRecord = linkCheckRecord();
@@ -3788,11 +3816,12 @@ function extractAxiosProviderMessage(err: AxiosError): string {
   return err.message;
 }
 
-function formatSourceContext(chunks: RetrievedChunk[]): string {
+export function formatSourceContext(chunks: RetrievedChunk[]): string {
   return chunks
     .map((c, i) => [
       `[CHUNK ${i + 1}] ID: ${c.id}`,
       `Source: ${c.source_title || c.source_url || 'Unknown'}`,
+      c.attached_context === true ? ATTACHED_CONTEXT_LINE : '',
       `Similarity: ${c.similarity.toFixed(3)}`,
       c.evidence_tier ? `Evidence Tier: ${c.evidence_tier}` : '',
       `Content:\n${c.content}`,

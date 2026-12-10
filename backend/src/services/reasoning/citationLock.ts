@@ -35,6 +35,11 @@ export interface LockedPassage {
    * is on. The writer is shown it in words; the number never reaches the report.
    */
   standing?: AuthorityTier | null;
+  /**
+   * Set when the passage is from material the person attached to the run and
+   * no search found. The writer is told it is the subject's own account.
+   */
+  suppliedByRequester?: boolean;
 }
 
 /**
@@ -178,12 +183,16 @@ export function formatLockedContext(passages: LockedPassage[], cleanText: (text:
         .map((part) => unmark(String(part).replace(/\s+/g, ' ').trim()))
         .join(', ');
       const body = unmark(cleanText(passage.text).trim());
-      const warning = passage.retracted ? ` ${RETRACTED_LABEL}` : '';
+      const warning = `${passage.retracted ? ` ${RETRACTED_LABEL}` : ''}${passage.suppliedByRequester ? ` ${SUPPLIED_BY_REQUESTER_LABEL}` : ''}`;
       const standing = passage.standing ? `Kind of source: ${STANDING_FOR_WRITER[passage.standing]}\n` : '';
       return `[${passage.marker}] ${from}${warning}\n${standing}${body}`;
     })
     .join('\n\n---\n\n');
 }
+
+/** Shown beside the marker of a passage the person attached, where the writer reads what it may cite. */
+export const SUPPLIED_BY_REQUESTER_LABEL =
+  '(SUPPLIED BY THE PERSON ASKING. It is the subject\'s own account. Cite it only for what the subject says about itself, and never as outside confirmation of a claim.)';
 
 /** Shown beside a retracted source's marker, where the writer reads what it may cite. */
 export const RETRACTED_LABEL =

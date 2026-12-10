@@ -114,10 +114,20 @@ async function attachedThroughEarlierCopy(runId: string, chunks: readonly Retrie
   if (ids.length === 0) return new Set();
   try {
     const rows = await query<{ id: string }>(
+      // A website crawl lists every page it read on one job, under
+      // `metadata.source_ids`; those pages are attachments as much as the seed.
       `SELECT c.id
          FROM chunks c
-         JOIN ingestion_jobs ij ON ij.source_id = c.source_id
-        WHERE c.id = ANY($1::uuid[]) AND ij.metadata->>'research_run_id' = $2::text`,
+        WHERE c.id = ANY($1::uuid[])
+          AND EXISTS (
+            SELECT 1
+              FROM ingestion_jobs ij
+             WHERE ij.metadata->>'research_run_id' = $2::text
+               AND (
+                 ij.source_id = c.source_id
+                 OR (jsonb_typeof(ij.metadata->'source_ids') = 'array' AND ij.metadata->'source_ids' ? c.source_id::text)
+               )
+          )`,
       [ids, runId]
     );
     return new Set((rows ?? []).map((row) => row.id));

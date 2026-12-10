@@ -44,6 +44,13 @@ export interface RetrievedChunk {
   authority_tier?: AuthorityTier | null;
   /** The run whose discovery or attachments stored this source. Read by the relevance check to tell this run's own attachments apart. */
   source_discovered_by_run_id?: string | null;
+  /**
+   * Set on a passage added because the person attached its source to this run
+   * (`runAttachedPassages.ts`), not because a search found it. It describes
+   * the subject of the request: the analysts and the writer are told so, and
+   * it is never counted as evidence the run found.
+   */
+  attached_context?: boolean;
 }
 
 export interface RetrievalOptions {
