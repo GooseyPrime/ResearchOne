@@ -110,7 +110,8 @@ describe('passages of the material attached to a run', () => {
       row({ id: 'file', imported_via: 'manual_upload', source_url: null }),
     ]);
     const chunks = await retrieveRunAttachedChunks({ runId: RUN, queryText: 'q' });
-    const marked = chunks as Array<(typeof chunks)[number] & { source_origin?: string; owner_user_id?: string | null; source_discovered_by_run_id?: string | null }>;
+    const marked = chunks as Array<(typeof chunks)[number] & { source_origin?: string; owner_user_id?: string | null; source_discovered_by_run_id?: string | null; attached_context?: boolean }>;
+    expect(marked.every((chunk) => chunk.attached_context === true)).toBe(true);
     expect(marked.map((chunk) => chunk.source_origin)).toEqual(['user_supplied_url', 'user_upload']);
     expect(marked.every((chunk) => chunk.source_discovered_by_run_id === RUN)).toBe(true);
     expect(marked.every((chunk) => !isCitableAsIndependent(chunk, OWNER))).toBe(true);

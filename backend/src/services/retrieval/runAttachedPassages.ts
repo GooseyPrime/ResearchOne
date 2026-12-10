@@ -68,9 +68,10 @@ interface AttachedPassageRow {
  * Up to `cap` passages of what was attached to the run. The best passage of
  * each attached page comes first, then the rest by closeness to the request.
  *
- * The passages are marked as supplied by the person who asked, never as
- * independent evidence, so the rules that require outside corroboration do
- * not count them. A failed read returns nothing and is logged; it never stops
+ * The passages are marked as supplied by the person who asked
+ * (`attached_context`). The analysts and the writer are shown that mark, and
+ * the evidence gate leaves the passages out of every count, so attachments
+ * can describe the subject but cannot stand in for evidence the run found. A failed read returns nothing and is logged; it never stops
  * a run.
  */
 export async function retrieveRunAttachedChunks(args: {
@@ -142,6 +143,7 @@ export async function retrieveRunAttachedChunks(args: {
         // Supplied by the person asking, whatever first stored the page.
         source_origin: row.imported_via === 'manual_upload' ? 'user_upload' : 'user_supplied_url',
         source_discovered_by_run_id: args.runId,
+        attached_context: true,
       });
     }
     return chunks;

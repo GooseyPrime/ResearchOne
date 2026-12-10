@@ -2435,6 +2435,7 @@ async function runResearchJobInner(
         // source is flagged to the writer, and each finding is saved with the
         // citations of its source.
         const tierByChunk = new Map(allChunks.map((chunk) => [chunk.id, chunk.authority_tier ?? null]));
+        const attachedContextIds = new Set(allChunks.filter((chunk) => chunk.attached_context === true).map((chunk) => chunk.id));
         lockedPassages = issuePassages(allChunks, referenceSources, new Map(sourceRows.map((row) => [row.id, row.source_id]))).map((passage) => {
           const found = linkCheckByChunk.get(passage.chunkId);
           // Slice 6. A passage carries its source's standing only when retrieval ranked it (switch on).
@@ -2444,6 +2445,7 @@ async function runResearchJobInner(
             retracted: found?.retracted === true,
             doiCheck: found ? { status: found.status, notice: found.notice } : null,
             ...(standing ? { standing } : {}),
+            ...(attachedContextIds.has(passage.chunkId) ? { suppliedByRequester: true } : {}),
           };
         });
         const doiCheckRecord = linkCheckRecord();
@@ -3810,11 +3812,16 @@ function extractAxiosProviderMessage(err: AxiosError): string {
   return err.message;
 }
 
-function formatSourceContext(chunks: RetrievedChunk[]): string {
+/** Shown to the analysts on a passage the person attached to the run and no search found. */
+export const ATTACHED_CONTEXT_LINE =
+  'Supplied by the person asking: this describes the subject of the request. It is not independent evidence.';
+
+export function formatSourceContext(chunks: RetrievedChunk[]): string {
   return chunks
     .map((c, i) => [
       `[CHUNK ${i + 1}] ID: ${c.id}`,
       `Source: ${c.source_title || c.source_url || 'Unknown'}`,
+      c.attached_context === true ? ATTACHED_CONTEXT_LINE : '',
       `Similarity: ${c.similarity.toFixed(3)}`,
       c.evidence_tier ? `Evidence Tier: ${c.evidence_tier}` : '',
       `Content:\n${c.content}`,

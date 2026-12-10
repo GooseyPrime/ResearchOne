@@ -23,6 +23,8 @@ export interface EvidenceSufficiencyResult {
 export interface EvidenceChunk {
   source_origin?: string | null;
   owner_user_id?: string | null;
+  /** A passage added because its source was attached to the run. Never counted as evidence. */
+  attached_context?: boolean;
 }
 
 /**
@@ -97,8 +99,12 @@ export function assessSourceSufficiency(args: {
   corpusIntentionallySealed?: boolean;
 }): EvidenceSufficiencyResult {
   const analyticalSignalCount = countUsableSignals(args.specialistOutputs);
-  const citableChunkCount = args.citableChunks.length;
-  const independentChunkCount = args.citableChunks.filter((chunk) =>
+  // What the person attached and no search found describes the subject. It is
+  // not evidence the run found, for any kind of request, so it cannot make a
+  // run sufficient or hold back another search.
+  const foundChunks = args.citableChunks.filter((chunk) => chunk.attached_context !== true);
+  const citableChunkCount = foundChunks.length;
+  const independentChunkCount = foundChunks.filter((chunk) =>
     isCitableAsIndependent(chunk, args.requesterUserId)
   ).length;
   const discoverySourceCount = Math.max(0, args.discoverySourceCount ?? 0);
